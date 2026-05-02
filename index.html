@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#080810">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Cardinal Clock</title>
+<style>
+:root{
+  --gold:#b08030;--gold2:#604820;--gold3:#302010;
+  --dark:#08080f;--dark2:#0e0e18;--dark3:#161620;
+  --text:#d8cca8;--dim:#503828;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:var(--dark);color:var(--text);
+  font-family:'Courier New',monospace;
+  min-height:100vh;
+  display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  gap:16px;padding:16px 0;
+}
+#title{font-size:8px;letter-spacing:8px;color:var(--gold2);text-transform:uppercase;text-align:center}
+
+/* ── Bloco superior: hora convencional ── */
+#block-solar{
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  border:1px solid var(--gold3);padding:16px 32px;
+}
+#solar-label{font-size:7px;letter-spacing:4px;color:var(--dim);text-transform:uppercase}
+#digital{font-size:40px;letter-spacing:6px;font-variant-numeric:tabular-nums;color:var(--text);line-height:40px}
+#sid-time{font-size:11px;letter-spacing:4px;color:var(--gold2);font-variant-numeric:tabular-nums}
+#sid-label{font-size:7px;letter-spacing:3px;color:var(--dim)}
+#date{font-size:8px;letter-spacing:4px;color:var(--gold2);text-transform:uppercase;margin-top:4px}
+
+/* ── Bloco inferior: mostrador cardinal ── */
+#block-cardinal{display:flex;flex-direction:column;align-items:center;gap:6px}
+.clock-label{font-size:7px;letter-spacing:4px;color:var(--dim);text-transform:uppercase}
+.clock-wrap{position:relative;width:256px;height:256px}
+canvas{position:absolute;top:0;left:0}
+#cardinal-dcs{
+  font-size:24px;letter-spacing:4px;
+  font-variant-numeric:tabular-nums;
+  color:var(--gold);text-align:center;
+}
+#dcs-label{font-size:7px;letter-spacing:3px;color:var(--dim);text-align:center}
+#dawn-label{font-size:7px;letter-spacing:2px;color:var(--dim);text-align:center;margin-top:2px}
+
+#pulse{width:8px;height:8px;background:var(--gold);margin:0 auto}
+#pulse.beat{animation:ring .4s ease-out forwards}
+@keyframes ring{0%{box-shadow:0 0 0 0 #b0803066}100%{box-shadow:0 0 0 16px #b0803000}}
+
+#controls{display:flex;flex-direction:column;align-items:center;gap:8px}
+label.btn{
+  display:inline-block;padding:8px 16px;border:1px solid var(--gold2);
+  color:var(--gold);font-size:8px;letter-spacing:4px;text-transform:uppercase;
+  cursor:pointer;background:var(--dark2);transition:background .15s;
+}
+label.btn:hover{background:var(--dark3)}
+#fileIn{display:none}
+#status{font-size:8px;letter-spacing:2px;color:var(--dim);text-align:center}
+button#toggleBtn{
+  padding:8px 32px;border:1px solid var(--gold2);background:var(--dark2);
+  color:var(--gold);font-size:8px;letter-spacing:8px;text-transform:uppercase;
+  cursor:pointer;font-family:'Courier New',monospace;
+  transition:background .15s,border-color .15s,color .15s;
+}
+button#toggleBtn:hover{background:var(--dark3)}
+button#toggleBtn.running{border-color:#40b060;color:#70d090}
+#beatCount{font-size:8px;letter-spacing:4px;color:var(--dim)}
+</style>
+</head>
+<body>
+
+<div id="title">⊕ cardinal clock</div>
+
+<!-- Hora convencional — só texto, sem ponteiros -->
+<div id="block-solar">
+  <div id="solar-label">hora solar</div>
+  <div id="digital">--:--:--</div>
+  <div id="sid-time">sid --:--:--</div>
+  <div id="sid-label">tempo sideral</div>
+  <div id="date"></div>
+</div>
+
+<!-- Mostrador cardinal -->
+<div id="block-cardinal">
+  <div class="clock-label">tempo cardinal</div>
+  <div class="clock-wrap">
+    <canvas id="face2" width="256" height="256"></canvas>
+  </div>
+  <div id="cardinal-dcs">-·---·--</div>
+  <div id="dcs-label">divisão · ciclo · batida</div>
+  <div id="dawn-label">dia começa · 05h 59m 01s sideral</div>
+</div>
+
+<div id="pulse"></div>
+
+<div id="controls">
+  <label class="btn" for="fileIn">▣ jaspe.wav</label>
+  <input type="file" id="fileIn" accept="audio/*">
+  <div id="status">sem arquivo · tom sintético</div>
+  <button id="toggleBtn">▶ iniciar</button>
+  <div id="beatCount">· 0 ·</div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════
+//  SISTEMA CARDINAL — constantes
+// ═══════════════════════════════════════════════════════
+const SIDEREAL     = 86164.0905;
+const SID_HALF     = SIDEREAL / 2;
+const SID_HOUR     = SIDEREAL / 24;
+
+// Dia cardinal começa ao amanhecer: 5h 59m 1,022625s sideral
+// = SIDEREAL / 4 = 21541,022625 s
+const DAWN_OFFSET  = 21541.022625;        // s siderais desde meia-noite
+
+const CARD_DIV     = SIDEREAL / 8;        // 1 divisão = 10770,511… s
+const CARD_PERIOD  = 84.14461962890625;   // 1 ciclo   = CARD_DIV / 128
+const INTERVAL     = 1.31475968170166015625;
+const BEATS_PER_CYCLE = 64;              // CARD_PERIOD / INTERVAL = 2⁶
+const LOOKAHEAD    = 0.1;
+const SCHED_MS     = 16;
+const SOLAR_TO_SID = 86400 / SIDEREAL;
+const S = 256, C = 128;
+const LEVELS = [128,64,32,16,8,4];
+
+// ── Áudio ───────────────────────────────────────────────
+let audioCtx=null, audioBuffer=null;
+let running=false, nextBeat=0, schedTimer=null, beats=0;
+
+const $toggle = document.getElementById('toggleBtn');
+const $status = document.getElementById('status');
+const $pulse  = document.getElementById('pulse');
+const $beats  = document.getElementById('beatCount');
+const $file   = document.getElementById('fileIn');
+const $digi   = document.getElementById('digital');
+const $sidT   = document.getElementById('sid-time');
+const $date   = document.getElementById('date');
+const $dcs    = document.getElementById('cardinal-dcs');
+
+$file.addEventListener('change', async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  $status.textContent='carregando…';
+  if(!audioCtx) mkCtx();
+  audioCtx.decodeAudioData(await f.arrayBuffer(),
+    b=>{audioBuffer=b; $status.textContent='✓ '+f.name;},
+    ()=>{$status.textContent='✗ erro';}
+  );
+});
+
+function mkCtx(){audioCtx=new(window.AudioContext||window.webkitAudioContext)();}
+
+function tone(when){
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  o.type='sine'; o.frequency.value=880;
+  g.gain.setValueAtTime(0,when);
+  g.gain.linearRampToValueAtTime(.28,when+.005);
+  g.gain.exponentialRampToValueAtTime(.0001,when+.18);
+  o.start(when); o.stop(when+.2);
+}
+
+function playAt(when){
+  if(audioBuffer){
+    const s=audioCtx.createBufferSource();
+    s.buffer=audioBuffer; s.connect(audioCtx.destination); s.start(when);
+  } else tone(when);
+  const delay=(when-audioCtx.currentTime)*1000;
+  setTimeout(()=>{
+    $pulse.classList.remove('beat');
+    void $pulse.offsetWidth;
+    $pulse.classList.add('beat');
+    $beats.textContent='· '+(++beats)+' ·';
+  },Math.max(0,delay));
+}
+
+function sched(){
+  if(!running) return;
+  while(nextBeat<audioCtx.currentTime+LOOKAHEAD){playAt(nextBeat); nextBeat+=INTERVAL;}
+  schedTimer=setTimeout(sched,SCHED_MS);
+}
+
+$toggle.addEventListener('click',()=>{
+  if(!running){
+    if(!audioCtx) mkCtx();
+    if(audioCtx.state==='suspended') audioCtx.resume();
+    running=true; beats=0;
+    // Sincroniza com a próxima batida cardinal
+    const sid         = getCardinalSid();
+    const withinCycle = sid % CARD_PERIOD;
+    const beatPos     = withinCycle % INTERVAL;
+    const sidToNext   = INTERVAL - beatPos;
+    nextBeat = audioCtx.currentTime + sidToNext / SOLAR_TO_SID;
+    sched();
+    $toggle.textContent='⏹ parar'; $toggle.classList.add('running');
+  } else {
+    running=false; clearTimeout(schedTimer);
+    $toggle.textContent='▶ iniciar'; $toggle.classList.remove('running');
+  }
+});
+
+// ═══════════════════════════════════════════════════════
+//  TEMPO SIDERAL — desde meia-noite solar
+// ═══════════════════════════════════════════════════════
+function getSiderealSec(){
+  const n=new Date();
+  const sol=n.getHours()*3600+n.getMinutes()*60+n.getSeconds()+n.getMilliseconds()/1000;
+  return (sol*SOLAR_TO_SID)%SIDEREAL;
+}
+
+// Tempo cardinal: sideral deslocado pelo amanhecer
+function getCardinalSid(){
+  return (getSiderealSec() - DAWN_OFFSET + SIDEREAL) % SIDEREAL;
+}
+
+// D·C·B sobre o tempo cardinal
+function getCardinalDCB(cSid){
+  const divIdx      = Math.floor(cSid / CARD_DIV);
+  const withinDiv   = cSid % CARD_DIV;
+  const cycleIdx    = Math.floor(withinDiv / CARD_PERIOD);
+  const withinCycle = withinDiv % CARD_PERIOD;
+  const beatIdx     = Math.floor(withinCycle / INTERVAL);
+  return { d:divIdx+1, c:cycleIdx+1, b:beatIdx+1 };
+}
+
+// ═══════════════════════════════════════════════════════
+//  MOSTRADOR CARDINAL — canvas
+// ═══════════════════════════════════════════════════════
+const cv2 = document.getElementById('face2');
+const cx2 = cv2.getContext('2d');
+
+function drawBG(){
+  cx2.fillStyle='#08080f'; cx2.fillRect(0,0,S,S);
+
+  // Linhas cardinais
+  cx2.save(); cx2.strokeStyle='rgba(80,50,10,0.22)'; cx2.lineWidth=1;
+  [[0,C,S,C],[C,0,C,S],[0,0,S,S],[S,0,0,S]].forEach(([x1,y1,x2,y2])=>{
+    cx2.beginPath(); cx2.moveTo(x1,y1); cx2.lineTo(x2,y2); cx2.stroke();
+  });
+  cx2.restore();
+
+  // Fractal geobinário
+  LEVELS.forEach((r,i)=>{
+    const a=0.05+i*0.055;
+    cx2.beginPath(); cx2.arc(C,C,r,0,Math.PI*2);
+    cx2.strokeStyle=`rgba(140,90,20,${a})`; cx2.lineWidth=1; cx2.stroke();
+    cx2.strokeStyle=`rgba(100,65,15,${a})`;
+    cx2.strokeRect(C-r,C-r,r*2,r*2);
+    cx2.beginPath();
+    cx2.moveTo(C,C-r); cx2.lineTo(C+r,C); cx2.lineTo(C,C+r); cx2.lineTo(C-r,C); cx2.closePath();
+    cx2.strokeStyle=`rgba(120,75,18,${a*0.7})`; cx2.stroke();
+  });
+
+  // 128 marcadores, 8 divisões principais
+  for(let i=0;i<128;i++){
+    const a=(i/128)*Math.PI*2-Math.PI/2;
+    const isDiv=i%16===0;
+    const rIn=isDiv?C-22:C-8;
+    cx2.beginPath();
+    cx2.moveTo(C+Math.cos(a)*rIn,C+Math.sin(a)*rIn);
+    cx2.lineTo(C+Math.cos(a)*(C-2),C+Math.sin(a)*(C-2));
+    cx2.strokeStyle=isDiv?'#c09040':'#201408';
+    cx2.lineWidth=isDiv?2:1; cx2.stroke();
+  }
+
+  // Números das 8 divisões
+  cx2.font='bold 11px Courier New'; cx2.textAlign='center'; cx2.textBaseline='middle';
+  cx2.fillStyle='#a07838';
+  for(let i=0;i<8;i++){
+    const a=(i/8)*Math.PI*2-Math.PI/2;
+    cx2.fillText(i===0?8:i, C+Math.cos(a)*(C-30), C+Math.sin(a)*(C-30));
+  }
+
+  // Losangos N·L·S·O
+  [0,Math.PI/2,Math.PI,Math.PI*3/2].forEach(ang=>{
+    const x=C+Math.cos(ang-Math.PI/2)*(C-10);
+    const y=C+Math.sin(ang-Math.PI/2)*(C-10);
+    cx2.save(); cx2.translate(x,y); cx2.rotate(Math.PI/4);
+    cx2.fillStyle='#c09040'; cx2.fillRect(-3,-3,6,6); cx2.restore();
+  });
+}
+
+function hand(angle,len,w,color){
+  cx2.beginPath(); cx2.moveTo(C,C);
+  cx2.lineTo(C+Math.cos(angle)*len,C+Math.sin(angle)*len);
+  cx2.strokeStyle=color; cx2.lineWidth=w; cx2.lineCap='square'; cx2.stroke();
+}
+
+function drawFace2(cSid){
+  drawBG();
+  // Ponteiro divisão: 1 volta = SIDEREAL
+  const hA=(cSid/SIDEREAL)*Math.PI*2-Math.PI/2;
+  // Ponteiro ciclo: 1 volta = CARD_DIV
+  const mA=(cSid%CARD_DIV/CARD_DIV)*Math.PI*2-Math.PI/2;
+  // Ponteiro batida: 1 volta = CARD_PERIOD
+  const cA=(cSid%CARD_PERIOD/CARD_PERIOD)*Math.PI*2-Math.PI/2;
+
+  hand(hA, 56,4,'#c09040');
+  hand(mA, 88,2,'#d8c890');
+  hand(cA,108,1,'#e05818');
+  hand(cA+Math.PI,16,1,'#e05818');
+
+  // Centro losango
+  cx2.save(); cx2.translate(C,C); cx2.rotate(Math.PI/4);
+  cx2.fillStyle='#e05818'; cx2.fillRect(-4,-4,8,8); cx2.restore();
+  cx2.beginPath(); cx2.arc(C,C,2,0,Math.PI*2);
+  cx2.fillStyle='#ffe8c0'; cx2.fill();
+}
+
+// ═══════════════════════════════════════════════════════
+//  DISPLAYS
+// ═══════════════════════════════════════════════════════
+const DIAS =['DOM','SEG','TER','QUA','QUI','SEX','SÁB'];
+const MESES=['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'];
+const pad  =x=>String(x).padStart(2,'0');
+const pad3 =x=>String(x).padStart(3,'0');
+
+function updDisplays(){
+  const n   = new Date();
+  const sid = getSiderealSec();
+  const cSid= getCardinalSid();
+
+  // Hora solar
+  $digi.textContent=`${pad(n.getHours())}:${pad(n.getMinutes())}:${pad(n.getSeconds())}`;
+
+  // Hora sideral
+  const sh=Math.floor(sid/3600), sm=Math.floor((sid%3600)/60), ss=Math.floor(sid%60);
+  $sidT.textContent=`sid ${pad(sh)}:${pad(sm)}:${pad(ss)}`;
+
+  // Data
+  $date.textContent=`${DIAS[n.getDay()]} ${n.getDate()} ${MESES[n.getMonth()]} ${n.getFullYear()}`;
+
+  // Cardinal D·C·B
+  const {d,c,b}=getCardinalDCB(cSid);
+  $dcs.textContent=`${d} · ${pad3(c)} · ${pad(b)}`;
+}
+
+// ── Loop ────────────────────────────────────────────────
+(function loop(){
+  const cSid=getCardinalSid();
+  drawFace2(cSid);
+  updDisplays();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
